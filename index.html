@@ -1440,26 +1440,45 @@ main+#contact{margin-top:0}
   const sound = $('.sound');
   if (sound) {
     let audio = null, gain = null;
+    const LEVEL = 0.3;
     const start = () => {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       audio = new AC();
-      gain = audio.createGain();
-      gain.gain.value = 0;
+      const out = audio.createGain();
+      out.gain.value = 0;
+      const body = audio.createGain();
+      body.gain.value = 0.85;
       const filter = audio.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 620;
-      [55, 82.5, 110.3, 164.8].forEach((f, i) => {
+      filter.frequency.value = 2100;
+      filter.Q.value = 0.7;
+      /* an A-E drone: sub partials for body plus mid partials that small speakers can actually play */
+      [[55, 'sine', 0.18], [82.5, 'triangle', 0.1], [110.3, 'sine', 0.07],
+       [164.8, 'triangle', 0.05], [220, 'sine', 0.055], [330, 'sine', 0.03], [440, 'sine', 0.022]].forEach((p, i) => {
         const osc = audio.createOscillator();
-        osc.type = i % 2 ? 'triangle' : 'sine';
-        osc.frequency.value = f;
-        osc.detune.value = (i - 1.5) * 6;
+        osc.type = p[1];
+        osc.frequency.value = p[0];
+        osc.detune.value = (i - 3) * 5;
         const g = audio.createGain();
-        g.gain.value = 0.18 / (i + 1);
+        g.gain.value = p[2];
         osc.connect(g).connect(filter);
         osc.start();
       });
-      filter.connect(gain).connect(audio.destination);
+      const sweep = audio.createOscillator();
+      sweep.frequency.value = 0.045;
+      const sweepAmt = audio.createGain();
+      sweepAmt.gain.value = 700;
+      sweep.connect(sweepAmt).connect(filter.frequency);
+      sweep.start();
+      const breath = audio.createOscillator();
+      breath.frequency.value = 0.08;
+      const breathAmt = audio.createGain();
+      breathAmt.gain.value = 0.12;
+      breath.connect(breathAmt).connect(body.gain);
+      breath.start();
+      filter.connect(body).connect(out).connect(audio.destination);
+      gain = out;
       return audio;
     };
     sound.addEventListener('click', async () => {
@@ -1467,7 +1486,7 @@ main+#contact{margin-top:0}
       if (on) {
         if (!audio) start();
         if (audio && audio.state === 'suspended') await audio.resume();
-        if (gain) gain.gain.linearRampToValueAtTime(0.06, audio.currentTime + 1.2);
+        if (gain) gain.gain.linearRampToValueAtTime(LEVEL, audio.currentTime + 1.2);
         sound.setAttribute('aria-pressed', 'true');
         const t = $('.sound-label', sound);
         if (t) t.textContent = 'Sound on';
