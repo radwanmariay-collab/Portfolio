@@ -1436,66 +1436,134 @@ main+#contact{margin-top:0}
     if (window.ResizeObserver) new ResizeObserver(guarded).observe(host);
   });
 
-  /* ---------------- ambient sound ---------------- */
+  /* ---------------- ambient sound: sparse soft glass chimes ---------------- */
   const sound = $('.sound');
   if (sound) {
-    let audio = null, gain = null;
-    const LEVEL = 0.3;
+    const LEVEL = 1;            /* master level: chimes are sparse, so the average stays low */
+    const AIR = 0.018;           /* faint air bed under the chimes, no audible drone */
+    const SCALE = [1318.5, 1479.98, 1661.2, 1975.53, 2217.46, 2637.02, 2959.96, 3322.44];
+    let audio = null, master = null, soft = null, live = false, timer = null, nextAt = 0;
+    let voices = [];
+
     const start = () => {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       audio = new AC();
-      const out = audio.createGain();
-      out.gain.value = 0;
-      const body = audio.createGain();
-      body.gain.value = 0.85;
-      const filter = audio.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 2100;
-      filter.Q.value = 0.7;
-      /* an A-E drone: sub partials for body plus mid partials that small speakers can actually play */
-      [[55, 'sine', 0.18], [82.5, 'triangle', 0.1], [110.3, 'sine', 0.07],
-       [164.8, 'triangle', 0.05], [220, 'sine', 0.055], [330, 'sine', 0.03], [440, 'sine', 0.022]].forEach((p, i) => {
-        const osc = audio.createOscillator();
-        osc.type = p[1];
-        osc.frequency.value = p[0];
-        osc.detune.value = (i - 3) * 5;
-        const g = audio.createGain();
-        g.gain.value = p[2];
-        osc.connect(g).connect(filter);
-        osc.start();
-      });
-      const sweep = audio.createOscillator();
-      sweep.frequency.value = 0.045;
-      const sweepAmt = audio.createGain();
-      sweepAmt.gain.value = 700;
-      sweep.connect(sweepAmt).connect(filter.frequency);
-      sweep.start();
-      const breath = audio.createOscillator();
-      breath.frequency.value = 0.08;
-      const breathAmt = audio.createGain();
-      breathAmt.gain.value = 0.12;
-      breath.connect(breathAmt).connect(body.gain);
-      breath.start();
-      filter.connect(body).connect(out).connect(audio.destination);
-      gain = out;
+      master = audio.createGain();
+      master.gain.value = 0;
+      soft = audio.createBiquadFilter();
+      soft.type = 'lowpass';
+      soft.frequency.value = 6200;
+      soft.Q.value = 0.4;
+      soft.connect(master);
+      master.connect(audio.destination);
+
+      /* air bed: white noise, heavily low-passed and very quiet, for air without a drone */
+      const len = Math.floor(audio.sampleRate * 4);
+      const buf = audio.createBuffer(1, len, audio.sampleRate);
+      const d = buf.getChannelData(0);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        lp = lp * 0.93 + (Math.random() * 2 - 1) * 0.07;
+        d[i] = lp;
+      }
+      const bed = audio.createBufferSource();
+      bed.buffer = buf;
+      bed.loop = true;
+      const airFilter = audio.createBiquadFilter();
+      airFilter.type = 'lowpass';
+      airFilter.frequency.value = 320;
+      airFilter.Q.value = 0.3;
+      const airGain = audio.createGain();
+      airGain.gain.value = AIR;
+      bed.connect(airFilter);
+      airFilter.connect(airGain);
+      airGain.connect(soft);
+      bed.start();
       return audio;
     };
+
+    /* one glass chime: short strike, long soft decay, inharmonic glass partials */
+    const chime = (t) => {
+      const f = SCALE[(Math.random() * SCALE.length) | 0];
+      const dur = 0.55 + Math.random() * 0.4;
+      const amp = 0.145 + Math.random() * 0.035;
+      /* glass partials: the higher ones die away faster, as struck glass does */
+      [[1, 1, 1], [2, 0.14, 0.62], [2.76, 0.06, 0.5], [5.4, 0.015, 0.38]].forEach((p) => {
+        const osc = audio.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = f * p[0];
+        osc.detune.value = (Math.random() * 2 - 1) * 4;
+        const g = audio.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(amp * p[1], t + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur * p[2]);
+        osc.connect(g);
+        g.connect(soft);
+        osc.start(t);
+        osc.stop(t + dur * p[2] + 0.1);
+        voices.push(osc);
+      });
+      if (voices.length > 60) voices = voices.filter((v) => v.__end > t);
+    };
+
+    const schedule = () => {
+      if (!live || !audio) return;
+      const now = audio.currentTime;
+      if (nextAt < now + 0.1) nextAt = now + 0.1;
+      while (nextAt < now + 6) {
+        chime(nextAt);
+        nextAt += 3 + Math.random() * 5;
+      }
+      timer = setTimeout(schedule, 500);
+    };
+
+    const silence = () => {
+      if (!audio) return;
+      const t = audio.currentTime;
+      voices.forEach((v) => { try { v.stop(t + 0.02); } catch (e) {} });
+      voices = [];
+    };
+
     sound.addEventListener('click', async () => {
       const on = sound.getAttribute('aria-pressed') !== 'true';
       if (on) {
         if (!audio) start();
-        if (audio && audio.state === 'suspended') await audio.resume();
-        if (gain) gain.gain.linearRampToValueAtTime(LEVEL, audio.currentTime + 1.2);
+        if (!audio) return;
+        if (audio.state === 'suspended') { try { await audio.resume(); } catch (e) {} }
+        const t = audio.currentTime;
+        master.gain.cancelScheduledValues(t);
+        master.gain.setValueAtTime(master.gain.value, t);
+        master.gain.linearRampToValueAtTime(LEVEL, t + 1);
+        live = true;
+        nextAt = audio.currentTime + 0.8;
+        clearTimeout(timer);
+        schedule();
         sound.setAttribute('aria-pressed', 'true');
-        const t = $('.sound-label', sound);
-        if (t) t.textContent = 'Sound on';
+        const l = $('.sound-label', sound);
+        if (l) l.textContent = 'Sound on';
       } else {
-        if (gain && audio) gain.gain.linearRampToValueAtTime(0, audio.currentTime + 0.6);
+        live = false;
+        clearTimeout(timer);
+        timer = null;
+        if (master && audio) {
+          const t = audio.currentTime;
+          master.gain.cancelScheduledValues(t);
+          master.gain.setValueAtTime(master.gain.value, t);
+          master.gain.linearRampToValueAtTime(0, t + 0.5);
+          setTimeout(() => {
+            silence();
+            if (audio && audio.state === 'running') audio.suspend().catch(() => {});
+          }, 620);
+        }
         sound.setAttribute('aria-pressed', 'false');
-        const t = $('.sound-label', sound);
-        if (t) t.textContent = 'Sound off';
+        const l = $('.sound-label', sound);
+        if (l) l.textContent = 'Sound off';
       }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && live && audio && audio.state === 'suspended') audio.resume().catch(() => {});
     });
   }
 
